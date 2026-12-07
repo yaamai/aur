@@ -1,0 +1,74 @@
+name: Build Custom Pacman Repo
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 * * 0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+
+    steps:
+      - name: Update system and install tools
+        run: pacman -Syu --noconfirm git gnupg fcitx5 qt6-base
+
+      - name: Create non-root builder user & import GPG key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          mkdir -p /repo
+          chown -R builder:builder /repo
+
+          # Import the private GPG key as the builder user
+          echo "$GPG_PRIVATE_KEY" | su builder -c "gpg --batch --import"
+
+      - name: Build and sign AUR packages
+        env:
+          GPGKEY: ${{ secrets.GPGKEY }}
+        run: |
+          su builder -c '
+            env
+            gpg --list-secret-keys --keyid-format=long
+            cd /tmp
+            PACKAGES=("paru")
+            PACKAGES+=("mozc" "fcitx5-mozc-ut")
+            PACKAGES+=("arkenfox-user.js" "arkenfox-hook-git")
+            PACKAGES+=("chromium-extension-web-store" "umbriel-git" "ungoogled-chromium-widevine-bin" "xdg-desktop-portal-umbriel-git" "flectar-mail-bin" "krokiet-bin" "mozc-ut" "pam_rssh" "supersonic-desktop-git" "timg" "tor-browser-bin" "ungoogled-chromium-bin")
+
+            for pkg in "${PACKAGES[@]}"; do
+              git clone "https://aur.archlinux.org/${pkg}.git"
+              cd "$pkg"
+              # --sign generates the .pkg.tar.zst.sig file
+              makepkg -s -i --noconfirm --sign
+              cp *.pkg.tar.zst *.pkg.tar.zst.sig /repo/
+              cd /tmp
+            done
+          '
+
+      - name: Generate and sign pacman repository database
+        env:
+          GPGKEY: ${{ secrets.GPGKEY }}
+        run: |
+          su builder -c '
+            cd /repo
+            # --sign and --key sign the .db and .files archives (.sig)
+            repo-add --sign --key "$GPG_KEY_ID" custom-repo.db.tar.gz *.pkg.tar.zst
+          '
+
+      - name: Upload repository to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: repository
+          name: Custom Pacman Repository
+          files: /repo/*
+          overwrite_files: true
+
