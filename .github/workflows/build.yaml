@@ -1,0 +1,69 @@
+name: Build Custom Pacman Repo
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 * * 0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+
+    steps:
+      - name: Update system and install tools
+        run: pacman -Syu --noconfirm git gnupg
+
+      - name: Create non-root builder user & import GPG key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          useradd -m builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          mkdir -p /repo
+          chown -R builder:builder /repo
+
+          # Import the private GPG key as the builder user
+          echo "$GPG_PRIVATE_KEY" | su builder -c "gpg --batch --import"
+
+      - name: Build and sign AUR packages
+        env:
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          su builder -c '
+            cd /tmp
+            PACKAGES=("fcitx5-mozc-ut" "arkenfox-hook-git" "arkenfox-user.js" "chromium-extension-web-store" "paru-bin" "umbriel-git" "ungoogled-chromium-widevine-bin" "xdg-desktop-portal-umbriel-git")
+
+            for pkg in "${PACKAGES[@]}"; do
+              git clone "https://aur.archlinux.org/${pkg}.git"
+              cd "$pkg"
+              # --sign generates the .pkg.tar.zst.sig file
+              makepkg -s --noconfirm --sign --key "$GPG_KEY_ID"
+              cp *.pkg.tar.zst *.pkg.tar.zst.sig /repo/
+              cd /tmp
+            done
+          '
+
+      - name: Generate and sign pacman repository database
+        env:
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          su builder -c '
+            cd /repo
+            # --sign and --key sign the .db and .files archives (.sig)
+            repo-add --sign --key "$GPG_KEY_ID" custom-repo.db.tar.gz *.pkg.tar.zst
+          '
+
+      - name: Upload repository to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: repository
+          name: Custom Pacman Repository
+          files: /repo/*
+          overwrite: true
+
