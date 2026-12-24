@@ -32,7 +32,7 @@ jobs:
 
           # Import the private GPG key as the builder user
           echo "$GPG_PRIVATE_KEY" | su builder -c "gpg --batch --import"
-          echo "$GPG_PUBLIC_KEY" | pacman-key --add -
+          echo "$GPG_PUBLIC_KEY" | base64 -d | pacman-key --add -
           pacman-key --lsign-key "${GPGKEY}"
           pacman-key --list-keys
 
